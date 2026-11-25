@@ -1,0 +1,3 @@
+ouija.fadeapp.xyz {
+    reverse_proxy localhost:8000
+}
