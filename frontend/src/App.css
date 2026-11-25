@@ -1,0 +1,133 @@
+:root {
+  --bg: #0a0a0a;
+  --board-bg: #1a1208;
+  --gold: #c8a84b;
+  --gold-bright: #f0c060;
+  --text: #d4b896;
+  --dim: #6b5a3e;
+  --panel-bg: #0f0f0f;
+  --row-hover: #1a1a0e;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Georgia', serif;
+  min-height: 100vh;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  gap: 16px;
+  padding: 16px;
+  min-height: 100vh;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .app {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Board */
+.board-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.board-svg {
+  width: 100%;
+  max-width: 800px;
+  border-radius: 20px;
+  box-shadow: 0 0 40px rgba(200, 168, 75, 0.15), 0 0 80px rgba(0,0,0,0.8);
+}
+
+.current-char {
+  font-size: 3rem;
+  color: var(--gold-bright);
+  text-shadow: 0 0 20px var(--gold-bright);
+  min-height: 4rem;
+  letter-spacing: 4px;
+  font-family: serif;
+}
+
+.answer-text {
+  font-size: 0.9rem;
+  color: var(--dim);
+  max-width: 760px;
+  text-align: center;
+  line-height: 1.6;
+  min-height: 2.4rem;
+  padding: 0 16px;
+}
+
+/* Side panel */
+.side-panel {
+  background: var(--panel-bg);
+  border: 1px solid #2a2a1a;
+  border-radius: 12px;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.panel-title {
+  font-size: 1rem;
+  color: var(--gold);
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  margin-bottom: 12px;
+  text-align: center;
+}
+
+.panel-table-wrap {
+  overflow-y: auto;
+  max-height: calc(100vh - 120px);
+}
+
+.panel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.75rem;
+}
+
+.panel-table th {
+  color: var(--dim);
+  font-weight: normal;
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid #2a2a1a;
+  white-space: nowrap;
+}
+
+.panel-table td {
+  padding: 6px 6px;
+  border-bottom: 1px solid #161608;
+  vertical-align: top;
+}
+
+.event-row {
+  animation: fadeIn 0.4s ease;
+}
+
+.event-row:hover {
+  background: var(--row-hover);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.mono { font-family: monospace; }
+.small { font-size: 0.65rem; }
+.empty { text-align: center; color: var(--dim); padding: 20px; }
