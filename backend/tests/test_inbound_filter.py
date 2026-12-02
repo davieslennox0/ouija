@@ -100,5 +100,5 @@ def test_help_fits_one_segment():
 
 def test_help_contains_key_commands():
     text = _HELP_TEXT.upper()
-    for cmd in ["ASK", "PRICE", "REMIND", "TRANSLATE", "MORE", "FORGET"]:
+    for cmd in ["OUIJA", "PRICE", "REMIND", "TRANSLATE", "MORE", "FORGET"]:
         assert cmd in text

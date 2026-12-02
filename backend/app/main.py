@@ -42,21 +42,16 @@ from app.sms_guard import encode
 
 logger = logging.getLogger(__name__)
 
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
-
-
-def _get_webhook_secret() -> str:
-    """Read at request time so test overrides work."""
-    return os.getenv("WEBHOOK_SECRET", "")
-
 # ---------------------------------------------------------------------------
 # Inbound filter helpers
 # ---------------------------------------------------------------------------
 
+# E.164: + followed by 7–15 digits (rejects shortcodes ≤6 digits and alphanumeric IDs)
 _E164_RE = re.compile(r"^\+\d{7,15}$")
 
 
 def _is_e164(number: str) -> bool:
+    """True only for full E.164 numbers. Rejects shortcodes and alphanumeric sender IDs."""
     return bool(_E164_RE.match(number))
 
 
@@ -78,7 +73,7 @@ def _should_ignore(sender: str, sim_number: int | None) -> tuple[bool, str]:
     Return (True, reason) when the inbound SMS should be silently ignored.
     Rules (any match = ignore, never reply):
       1. sender is in GATEWAY_NUMBERS  — reply-loop guard
-      2. sender is not E.164           — alphanumeric sender ID (AIRTEL, MTN, bank)
+      2. sender is not E.164           — alphanumeric/shortcode sender ID
       3. simNumber != GATEWAY_SIM      — wrong SIM slot
     """
     if sender in _gateway_numbers():
@@ -92,9 +87,56 @@ def _should_ignore(sender: str, sim_number: int | None) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
-# Lifespan
+# Trigger word gate
 # ---------------------------------------------------------------------------
 
+def _get_trigger_word() -> str:
+    return os.getenv("TRIGGER_WORD", "OUIJA").strip().upper()
+
+
+def _extract_trigger(text: str) -> tuple[bool, str]:
+    """
+    Return (triggered, remainder).
+    Triggered when text starts with TRIGGER_WORD (case-insensitive)
+    followed by a space or end-of-string.
+    remainder is the text after the trigger word, stripped.
+    """
+    trigger = _get_trigger_word()
+    stripped = text.strip()
+    upper = stripped.upper()
+    if upper == trigger:
+        return True, ""
+    if upper.startswith(trigger + " "):
+        return True, stripped[len(trigger):].strip()
+    return False, ""
+
+
+# ---------------------------------------------------------------------------
+# Webhook auth
+# ---------------------------------------------------------------------------
+
+def _get_webhook_secret() -> str:
+    return os.getenv("WEBHOOK_SECRET", "")
+
+
+def _verify_signature(raw_body: bytes, timestamp: str, signature: str) -> bool:
+    secret = _get_webhook_secret()
+    if not secret:
+        return True  # dev mode: no secret configured
+    try:
+        ts = int(timestamp)
+    except (ValueError, TypeError):
+        return False
+    if abs(int(time.time()) - ts) > 300:
+        return False
+    message = raw_body + timestamp.encode()
+    expected = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature or "")
+
+
+# ---------------------------------------------------------------------------
+# Lifespan
+# ---------------------------------------------------------------------------
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -135,29 +177,8 @@ app = FastAPI(title="Ouija", lifespan=lifespan)
 
 
 # ---------------------------------------------------------------------------
-# Webhook auth
-# ---------------------------------------------------------------------------
-
-
-def _verify_signature(raw_body: bytes, timestamp: str, signature: str) -> bool:
-    secret = _get_webhook_secret()
-    if not secret:
-        return True  # dev mode: no secret configured
-    try:
-        ts = int(timestamp)
-    except (ValueError, TypeError):
-        return False
-    if abs(int(time.time()) - ts) > 300:
-        return False
-    message = raw_body + timestamp.encode()
-    expected = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature or "")
-
-
-# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
-
 
 @app.get("/health")
 async def health():
@@ -197,7 +218,7 @@ async def webhook_sms(
 
     event_type = payload.get("event")
 
-    # Handle app:started — log SIM card info so we can confirm GATEWAY_SIM
+    # Handle app:started — log SIM card info to confirm GATEWAY_SIM
     if event_type == "app:started":
         sim_cards = payload.get("payload", {}).get("simCards", [])
         logger.info("app:started — SIM cards: %s", sim_cards)
@@ -212,7 +233,7 @@ async def webhook_sms(
     sender = sms.get("sender", "")
     sim_number = sms.get("simNumber")
 
-    # Always log the raw inbound for debugging (no message content, just routing info)
+    # Always log routing info (no message content)
     logger.info(
         "inbound: messageId=%s sender=%r simNumber=%s len=%d",
         message_id, sender, sim_number, len(raw_text),
@@ -221,11 +242,20 @@ async def webhook_sms(
     if not sender or not raw_text:
         return Response(status_code=200)
 
-    # --- Inbound filter ---
+    # --- Inbound filter (loop guard / alphanumeric / wrong SIM) ---
     ignore, reason = _should_ignore(sender, sim_number)
     if ignore:
         logger.info("ignored: %s", reason)
         return Response(status_code=200)
+
+    # --- Trigger word gate ---
+    triggered, command_text = _extract_trigger(raw_text)
+    if not triggered:
+        logger.info("ignored: no trigger word (from %s)", mask_number(sender))
+        return Response(status_code=200)
+    # Bare "OUIJA" with no remainder → show HELP
+    if not command_text:
+        command_text = "HELP"
 
     # --- Idempotency ---
     existing = session.exec(
@@ -250,7 +280,7 @@ async def webhook_sms(
 
     # --- Parse & dispatch ---
     t_start = time.monotonic()
-    command, kwargs = parse_command(raw_text)
+    command, kwargs = parse_command(command_text)
     answer = ""
     tokens = 0
     segments_sent = 0
@@ -304,7 +334,7 @@ async def webhook_sms(
     ev = Event(
         message_id=message_id,
         phone_hash=ph,
-        raw_command=raw_text[:200],
+        raw_command=raw_text[:200],        # original including trigger word
         command_type=command,
         response_preview=answer[:100],
         latency_ms=latency_ms,
@@ -320,7 +350,7 @@ async def webhook_sms(
             "type": "exchange",
             "masked_number": mask_number(sender),
             "command": command,
-            "question": raw_text[:100],
+            "question": command_text[:100],
             "answer": answer[:200],
             "latency_ms": latency_ms,
             "tokens": tokens,

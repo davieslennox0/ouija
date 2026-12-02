@@ -6,7 +6,7 @@ from sqlmodel import Session, create_engine, SQLModel, select
 
 os.environ.setdefault("PHONE_SALT", "test-salt")
 
-from app.handlers.help import handle_help
+from app.handlers.help import handle_help, _HELP_TEXT
 from app.handlers.forget import handle_forget
 from app.memory import save_turn
 from app.models import Memory
@@ -32,9 +32,9 @@ def test_help_fits_one_gsm7_segment():
 
 
 def test_help_mentions_key_commands():
-    result = handle_help().upper()
-    for cmd in ["ASK", "PRICE", "REMIND", "TRANSLATE"]:
-        assert cmd in result, f"{cmd} not in HELP text"
+    text = _HELP_TEXT.upper()
+    for cmd in ["OUIJA", "PRICE", "REMIND", "TRANSLATE", "MORE", "FORGET"]:
+        assert cmd in text, f"{cmd} not in HELP text"
 
 
 def test_forget_deletes_memory(session):

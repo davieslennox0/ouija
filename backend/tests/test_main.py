@@ -96,7 +96,7 @@ async def test_health(client):
 
 @pytest.mark.asyncio
 async def test_webhook_missing_signature_returns_401(client):
-    body = _sms_payload("HELP")
+    body = _sms_payload("OUIJA HELP")
     resp = await client.post(
         "/webhook/sms",
         content=body,
@@ -107,7 +107,7 @@ async def test_webhook_missing_signature_returns_401(client):
 
 @pytest.mark.asyncio
 async def test_webhook_wrong_signature_returns_401(client):
-    body = _sms_payload("HELP")
+    body = _sms_payload("OUIJA HELP")
     headers = _sign(body, secret="wrong-secret")
     headers["Content-Type"] = "application/json"
     resp = await client.post("/webhook/sms", content=body, headers=headers)
@@ -116,7 +116,7 @@ async def test_webhook_wrong_signature_returns_401(client):
 
 @pytest.mark.asyncio
 async def test_webhook_help_returns_200(client):
-    body = _sms_payload("HELP", message_id="help001")
+    body = _sms_payload("OUIJA HELP", message_id="help001")
     headers = _sign(body)
     headers["Content-Type"] = "application/json"
     resp = await client.post("/webhook/sms", content=body, headers=headers)
@@ -127,7 +127,7 @@ async def test_webhook_help_returns_200(client):
 
 @pytest.mark.asyncio
 async def test_webhook_idempotency(client):
-    body = _sms_payload("HELP", message_id="dedup001")
+    body = _sms_payload("OUIJA HELP", message_id="dedup001")
     headers = _sign(body)
     headers["Content-Type"] = "application/json"
     _mock_gw.send.reset_mock()
@@ -149,3 +149,35 @@ async def test_non_sms_received_event_ignored(client):
     resp = await client.post("/webhook/sms", content=body, headers=headers)
     assert resp.status_code == 200
     assert not _mock_gw.send.called
+
+
+@pytest.mark.asyncio
+async def test_no_trigger_message_never_sent_or_stored(client):
+    """SMS without trigger word: 200, nothing sent, nothing in DB."""
+    from app.db import get_engine
+    from app.models import Event
+    from sqlmodel import Session, select
+
+    body = _sms_payload("What is the meaning of life?", message_id="notrigger001")
+    headers = _sign(body)
+    headers["Content-Type"] = "application/json"
+    _mock_gw.send.reset_mock()
+    resp = await client.post("/webhook/sms", content=body, headers=headers)
+    assert resp.status_code == 200
+    assert not _mock_gw.send.called
+    with Session(get_engine()) as s:
+        ev = s.exec(select(Event).where(Event.message_id == "notrigger001")).first()
+    assert ev is None
+
+
+@pytest.mark.asyncio
+async def test_trigger_word_case_insensitive(client):
+    """ouija / Ouija / OUIJA all trigger processing."""
+    for variant, mid in [("ouija HELP", "trig001"), ("Ouija HELP", "trig002"), ("OUIJA HELP", "trig003")]:
+        body = _sms_payload(variant, message_id=mid)
+        headers = _sign(body)
+        headers["Content-Type"] = "application/json"
+        _mock_gw.send.reset_mock()
+        resp = await client.post("/webhook/sms", content=body, headers=headers)
+        assert resp.status_code == 200, f"Failed for variant: {variant!r}"
+        _mock_gw.send.assert_called()
