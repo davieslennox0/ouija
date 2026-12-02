@@ -1,7 +1,7 @@
 """Outbound SMS client for SMS Gateway for Android (cloud mode)."""
 
-import os
 import logging
+import os
 from typing import Optional
 
 import httpx
@@ -16,6 +16,15 @@ class GatewayError(Exception):
     pass
 
 
+def _gateway_sim() -> int | None:
+    """Return GATEWAY_SIM as int, or None if unset/invalid."""
+    val = os.getenv("GATEWAY_SIM", "").strip()
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return None
+
+
 class SMSGateway:
     def __init__(self, transport: Optional[httpx.AsyncBaseTransport] = None):
         self.base_url = os.getenv(
@@ -25,18 +34,22 @@ class SMSGateway:
             os.getenv("SMS_GATEWAY_USER", ""),
             os.getenv("SMS_GATEWAY_PASS", ""),
         )
-        # Accept an injectable transport so tests can pass respx.MockTransport
-        kwargs = {"timeout": 10.0, "auth": self.auth}
+        kwargs: dict = {"timeout": 10.0, "auth": self.auth}
         if transport is not None:
             kwargs["transport"] = transport
         self._client = httpx.AsyncClient(**kwargs)
 
     async def send(self, to: str, text: str) -> None:
-        """Send a single SMS segment to the given E.164 number."""
-        payload = {
+        """Send a single SMS segment via the gateway SIM."""
+        payload: dict = {
             "textMessage": {"text": text},
             "phoneNumbers": [to],
         }
+        # Pin outbound to the gateway SIM so replies come from the right number
+        sim = _gateway_sim()
+        if sim is not None:
+            payload["simNumber"] = sim
+
         resp = await self._client.post(f"{self.base_url}/messages", json=payload)
         if not resp.is_success:
             raise GatewayError(

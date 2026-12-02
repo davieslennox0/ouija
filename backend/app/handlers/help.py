@@ -1,10 +1,13 @@
-"""HELP handler — returns a fixed command-list SMS (fits in one segment)."""
+"""HELP handler — returns a fixed command-list SMS (fits in one segment).
+
+No angle brackets: sms_guard strips them as markdown-like chars.
+"""
 
 _HELP_TEXT = (
-    "Commands: ASK <q> or just text | "
-    "PRICE <symbol> [NGN] | "
-    "REMIND <time> <note> | "
-    "TRANSLATE <lang> <text> | "
+    "ASK your question | "
+    "PRICE BTC NGN | "
+    "REMIND 6pm text | "
+    "TRANSLATE yoruba text | "
     "MORE | FORGET | HELP"
 )
 

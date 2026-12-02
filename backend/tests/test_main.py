@@ -22,6 +22,8 @@ os.environ.update(
         "SMS_GATEWAY_USER": "u",
         "SMS_GATEWAY_PASS": "p",
         "SMS_GATEWAY_API": "https://api.sms-gate.app/3rdparty/v1",
+        "GATEWAY_NUMBERS": "+2348134300712",
+        "GATEWAY_SIM": "2",
     }
 )
 
@@ -29,6 +31,7 @@ os.environ.update(
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app.gateway as gw_mod
+import app.main as main_mod
 import app.scheduler as sched_mod
 
 _mock_gw = MagicMock()
@@ -36,6 +39,7 @@ _mock_gw.send = AsyncMock()
 _mock_gw.register_webhook = AsyncMock()
 _mock_gw.aclose = AsyncMock()
 gw_mod.gateway = _mock_gw
+main_mod.gateway = _mock_gw  # main.py binds gateway at import time
 
 _mock_sched = MagicMock()
 _mock_sched.start = MagicMock()
@@ -53,7 +57,7 @@ def _sign(body: bytes, secret: str = "test-secret") -> dict:
     return {"X-Signature": sig, "X-Timestamp": ts}
 
 
-def _sms_payload(message: str, message_id: str = "msg001", sender: str = "+2348012345678") -> bytes:
+def _sms_payload(message: str, message_id: str = "msg001", sender: str = "+2348012345678", sim_number: int = 2) -> bytes:
     return json.dumps(
         {
             "event": "sms:received",
@@ -65,7 +69,7 @@ def _sms_payload(message: str, message_id: str = "msg001", sender: str = "+23480
                 "message": message,
                 "sender": sender,
                 "recipient": "+2348087654321",
-                "simNumber": 1,
+                "simNumber": sim_number,
                 "receivedAt": "2024-06-07T11:41:31.000+07:00",
             },
         }

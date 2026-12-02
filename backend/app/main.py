@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.db import create_tables, get_engine, get_session
 from app.events import broadcast, event_generator, mask_number
@@ -43,6 +44,53 @@ logger = logging.getLogger(__name__)
 
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
 
+
+def _get_webhook_secret() -> str:
+    """Read at request time so test overrides work."""
+    return os.getenv("WEBHOOK_SECRET", "")
+
+# ---------------------------------------------------------------------------
+# Inbound filter helpers
+# ---------------------------------------------------------------------------
+
+_E164_RE = re.compile(r"^\+\d{7,15}$")
+
+
+def _is_e164(number: str) -> bool:
+    return bool(_E164_RE.match(number))
+
+
+def _gateway_numbers() -> frozenset[str]:
+    raw = os.getenv("GATEWAY_NUMBERS", "")
+    return frozenset(n.strip() for n in raw.split(",") if n.strip())
+
+
+def _gateway_sim() -> int | None:
+    val = os.getenv("GATEWAY_SIM", "").strip()
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return None
+
+
+def _should_ignore(sender: str, sim_number: int | None) -> tuple[bool, str]:
+    """
+    Return (True, reason) when the inbound SMS should be silently ignored.
+    Rules (any match = ignore, never reply):
+      1. sender is in GATEWAY_NUMBERS  — reply-loop guard
+      2. sender is not E.164           — alphanumeric sender ID (AIRTEL, MTN, bank)
+      3. simNumber != GATEWAY_SIM      — wrong SIM slot
+    """
+    if sender in _gateway_numbers():
+        return True, f"sender is gateway number ({sender})"
+    if not _is_e164(sender):
+        return True, f"sender is not E.164 ({sender!r})"
+    expected = _gateway_sim()
+    if expected is not None and sim_number != expected:
+        return True, f"simNumber {sim_number!r} != GATEWAY_SIM {expected}"
+    return False, ""
+
+
 # ---------------------------------------------------------------------------
 # Lifespan
 # ---------------------------------------------------------------------------
@@ -53,9 +101,7 @@ async def lifespan(app: FastAPI):
     create_tables()
     scheduler = get_scheduler()
     scheduler.start()
-    # Hourly cleanup of expired rate-limit rows and old memory
-    from app.memory import forget as _forget  # noqa – not used here, just ensure import
-    with Session(get_engine()) as s:
+    with Session(get_engine()) as _s:
         scheduler.add_job(
             _cleanup_job,
             "interval",
@@ -63,7 +109,6 @@ async def lifespan(app: FastAPI):
             id="cleanup",
             replace_existing=True,
         )
-    # Register webhook (best-effort — don't block startup on network failure)
     asyncio.create_task(_safe_register_webhook())
     yield
     scheduler.shutdown(wait=False)
@@ -95,8 +140,9 @@ app = FastAPI(title="Ouija", lifespan=lifespan)
 
 
 def _verify_signature(raw_body: bytes, timestamp: str, signature: str) -> bool:
-    if not WEBHOOK_SECRET:
-        return True  # dev mode: skip auth if no secret configured
+    secret = _get_webhook_secret()
+    if not secret:
+        return True  # dev mode: no secret configured
     try:
         ts = int(timestamp)
     except (ValueError, TypeError):
@@ -104,7 +150,7 @@ def _verify_signature(raw_body: bytes, timestamp: str, signature: str) -> bool:
     if abs(int(time.time()) - ts) > 300:
         return False
     message = raw_body + timestamp.encode()
-    expected = hmac.new(WEBHOOK_SECRET.encode(), message, hashlib.sha256).hexdigest()
+    expected = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature or "")
 
 
@@ -150,6 +196,13 @@ async def webhook_sms(
         raise HTTPException(status_code=400, detail="Invalid JSON")
 
     event_type = payload.get("event")
+
+    # Handle app:started — log SIM card info so we can confirm GATEWAY_SIM
+    if event_type == "app:started":
+        sim_cards = payload.get("payload", {}).get("simCards", [])
+        logger.info("app:started — SIM cards: %s", sim_cards)
+        return Response(status_code=200)
+
     if event_type != "sms:received":
         return Response(status_code=200)
 
@@ -157,16 +210,29 @@ async def webhook_sms(
     message_id = sms.get("messageId", "")
     raw_text = sms.get("message", "").strip()
     sender = sms.get("sender", "")
+    sim_number = sms.get("simNumber")
+
+    # Always log the raw inbound for debugging (no message content, just routing info)
+    logger.info(
+        "inbound: messageId=%s sender=%r simNumber=%s len=%d",
+        message_id, sender, sim_number, len(raw_text),
+    )
 
     if not sender or not raw_text:
         return Response(status_code=200)
 
+    # --- Inbound filter ---
+    ignore, reason = _should_ignore(sender, sim_number)
+    if ignore:
+        logger.info("ignored: %s", reason)
+        return Response(status_code=200)
+
     # --- Idempotency ---
-    from sqlmodel import select
     existing = session.exec(
         select(Event).where(Event.message_id == message_id)
     ).first()
     if existing:
+        logger.info("duplicate messageId=%s — skipping", message_id)
         return Response(status_code=200)
 
     ph = make_hash(sender)
@@ -220,12 +286,8 @@ async def webhook_sms(
     # --- Encode & send ---
     segments = encode(answer)
 
-    # Store overflow pages (segments 3+ would be here but encode caps at 2)
-    # For MORE paging we store all encode() output now; full text paging is
-    # handled by storing the raw answer and re-encoding on MORE.
     from app.memory import save_pages as _save_pages
     if len(segments) == 2 and segments[1].endswith("Reply MORE"):
-        # Store remaining text for paging
         _save_pages(ph, [answer], session)
 
     for seg in segments:

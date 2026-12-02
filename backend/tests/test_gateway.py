@@ -46,6 +46,36 @@ async def test_send_posts_correct_payload(gw, router):
 
 
 @pytest.mark.asyncio
+async def test_send_includes_sim_number_when_set(router):
+    import os
+    os.environ["GATEWAY_SIM"] = "2"
+    gw = SMSGateway(transport=httpx.MockTransport(router.handler))
+    route = router.post(f"{BASE}/messages").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    await gw.send("+2348012345678", "test")
+    body = json.loads(route.calls[0].request.content)
+    assert body.get("simNumber") == 2
+
+
+@pytest.mark.asyncio
+async def test_send_omits_sim_number_when_unset(router):
+    import os
+    old = os.environ.get("GATEWAY_SIM", "")
+    os.environ["GATEWAY_SIM"] = ""
+    try:
+        gw = SMSGateway(transport=httpx.MockTransport(router.handler))
+        route = router.post(f"{BASE}/messages").mock(
+            return_value=httpx.Response(200, json={})
+        )
+        await gw.send("+2348012345678", "test")
+        body = json.loads(route.calls[0].request.content)
+        assert "simNumber" not in body
+    finally:
+        os.environ["GATEWAY_SIM"] = old
+
+
+@pytest.mark.asyncio
 async def test_send_uses_basic_auth(gw, router):
     route = router.post(f"{BASE}/messages").mock(
         return_value=httpx.Response(200, json={})
