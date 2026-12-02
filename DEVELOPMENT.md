@@ -39,4 +39,4 @@ Live SMS testing on 2026-12-02 found further bugs, which were fixed, tested and 
 cd backend && timeout 300 pytest -q
 ```
 
-224 tests: unit, integration (signed webhooks through the FastAPI app) and Hypothesis property tests. Every external service (SMS gateway, CoinGecko, Wikipedia, Google News, GDELT, Tavily, LLM) is mocked.
+227 tests: unit, integration (signed webhooks through the FastAPI app) and Hypothesis property tests. Every external service (SMS gateway, CoinGecko, Wikipedia, Google News, GDELT, Tavily, LLM) is mocked.

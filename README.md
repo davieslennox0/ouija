@@ -113,7 +113,7 @@ npm run dev
 
 ```bash
 cd backend
-timeout 300 pytest -q        # all tests (224)
+timeout 300 pytest -q        # all tests (227)
 pytest tests/test_sms_guard.py -v   # Hypothesis property tests (~60s)
 ```
 

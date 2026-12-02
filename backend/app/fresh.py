@@ -41,7 +41,8 @@ LAGOS = ZoneInfo("Africa/Lagos")
 SOURCE_TIMEOUT = 6.0
 CACHE_TTL = 900.0  # 15 minutes
 
-UA = "OuijaSMS/1.0 (SMS question bot)"
+# Wikimedia's robot policy rejects (403) UAs without a contact URL.
+UA = "OuijaSMS/1.0 (https://ouija.fadeapp.xyz)"
 
 
 def now_lagos() -> datetime:

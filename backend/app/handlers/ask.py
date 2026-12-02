@@ -38,8 +38,18 @@ STALE_INSTRUCTIONS = (
 )
 
 
+_SMART = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"',
+                        "–": "-", "—": "-", "…": "..."})
+
+
 def _fit_fresh(answer: str, source: str) -> str:
     """Ensure a 'via <source>' ending and keep the reply within 2 SMS."""
+    # Headlines bring curly quotes/dashes, which would force UCS-2 and halve
+    # the SMS budget — normalise to GSM-7.
+    answer = answer.translate(_SMART).strip()
+    if "found nothing recent" in answer.lower():
+        # No result was used, so citing a source would be misleading
+        return re.sub(r"\s*\bvia\s+[^.]*\.?\s*$", "", answer, flags=re.I)
     has_via = bool(re.search(r"\bvia\s+\S", answer[-40:], re.I))
     suffix = "" if has_via or not source else f" via {source}"
     budget = _FRESH_MAX - len(suffix)

@@ -359,3 +359,22 @@ def test_help_lists_news_and_fits_one_segment():
     from app.handlers.help import handle_help
     h = handle_help()
     assert "NEWS" in h and len(h) <= 160
+
+
+def test_fit_fresh_no_source_on_nothing_found():
+    from app.handlers.ask import _fit_fresh
+    assert _fit_fresh("The spirits found nothing recent on X.", "Wikipedia") == \
+        "The spirits found nothing recent on X."
+    assert _fit_fresh("The spirits found nothing recent on X. via BBC", "BBC") == \
+        "The spirits found nothing recent on X."
+
+
+def test_fit_fresh_normalises_smart_quotes_to_gsm7():
+    from app.handlers.ask import _fit_fresh
+    from app.sms_guard import is_gsm7
+    out = _fit_fresh("Kane’s “big” night — wow…", "BBC")
+    assert out == "Kane's \"big\" night - wow... via BBC" and is_gsm7(out)
+
+
+def test_user_agent_has_contact_url():
+    assert "https://" in fr.UA   # Wikimedia robot policy (403 otherwise)
