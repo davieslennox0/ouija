@@ -45,7 +45,62 @@ body {
   gap: 12px;
 }
 
+.board-stage {
+  position: relative;
+  width: 100%;
+  max-width: 800px;
+}
+
+.glyph {
+  fill: var(--gold);
+  font-family: Georgia, 'Times New Roman', serif;
+  transition: fill 0.15s ease;
+}
+
+.glyph-active {
+  fill: var(--gold-bright);
+  filter: drop-shadow(0 0 6px var(--gold-bright));
+}
+
+.planchette {
+  transition: transform 0.1s ease-out;
+  filter: drop-shadow(0 0 8px var(--gold-bright));
+  pointer-events: none;
+}
+
+/* Ghostly incoming question — floats in the open space inside the arcs */
+.ghost-question {
+  position: absolute;
+  left: 50%;
+  top: 56%;
+  transform: translate(-50%, -50%);
+  width: 40%;
+  text-align: center;
+  font-style: italic;
+  font-size: clamp(0.7rem, 1.9vw, 1.1rem);
+  line-height: 1.35;
+  color: #e8dcc0;
+  text-shadow: 0 0 12px rgba(232, 220, 192, 0.7), 0 0 28px rgba(200, 168, 75, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  filter: blur(4px);
+  transition: opacity 1.4s ease, filter 1.4s ease;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ghost-showing { opacity: 0.9; filter: blur(0); }
+.ghost-faint   { opacity: 0.28; filter: blur(0.5px); }
+.ghost-hidden  { opacity: 0; filter: blur(4px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .planchette, .ghost-question, .glyph { transition: none; }
+}
+
 .board-svg {
+  display: block;
   width: 100%;
   max-width: 800px;
   border-radius: 20px;

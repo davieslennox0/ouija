@@ -4,11 +4,11 @@ import { useSSE } from './useSSE'
 import './App.css'
 
 export default function App() {
-  const { events, latestText } = useSSE('/events')
+  const { events, latestText, latestQuestion, eventKey } = useSSE('/events')
 
   return (
     <div className="app">
-      <Board text={latestText} />
+      <Board text={latestText} question={latestQuestion} eventKey={eventKey} />
       <SidePanel events={events} />
     </div>
   )

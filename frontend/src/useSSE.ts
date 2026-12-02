@@ -15,6 +15,9 @@ export interface OuijaEvent {
 export function useSSE(url: string) {
   const [events, setEvents] = useState<OuijaEvent[]>([])
   const [latestText, setLatestText] = useState<string>('')
+  const [latestQuestion, setLatestQuestion] = useState<string>('')
+  // Bumped on every event so identical consecutive answers still re-animate
+  const [eventKey, setEventKey] = useState(0)
   const esRef = useRef<EventSource | null>(null)
 
   useEffect(() => {
@@ -25,7 +28,11 @@ export function useSSE(url: string) {
       try {
         const ev: OuijaEvent = JSON.parse(e.data)
         setEvents((prev) => [ev, ...prev].slice(0, 50))
-        if (ev.answer) setLatestText(ev.answer)
+        if (ev.answer) {
+          setLatestText(ev.answer)
+          setLatestQuestion(ev.question || '')
+          setEventKey((k) => k + 1)
+        }
       } catch {
         // ignore malformed
       }
@@ -40,5 +47,5 @@ export function useSSE(url: string) {
     }
   }, [url])
 
-  return { events, latestText }
+  return { events, latestText, latestQuestion, eventKey }
 }

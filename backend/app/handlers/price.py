@@ -16,6 +16,12 @@ _CACHE_TTL = 600  # 10 minutes
 
 MARKETS_DOWN = "The spirits cannot read the markets right now."
 
+# Per-(coin_id, currency) price cache so bursts of identical questions
+# don't trip CoinGecko's free-tier rate limit. Only successful, positive
+# prices are cached — failures are always retried.
+_PRICE_TTL = 60.0
+_price_cache: dict[tuple[str, str], tuple[float, float]] = {}  # key -> (ts, price)
+
 _client: Optional[httpx.AsyncClient] = None
 _lock = asyncio.Lock()
 
@@ -115,6 +121,11 @@ async def handle_price(
         return f"Unknown coin: {symbol}. Check the symbol and try again."
 
     cur_lower = currency.lower()
+    key = (coin_id, cur_lower)
+    hit = _price_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _PRICE_TTL:
+        return _fmt_price(symbol, hit[1], currency)
+
     try:
         resp = await http.get(
             f"{_COINGECKO_BASE}/simple/price",
@@ -132,4 +143,5 @@ async def handle_price(
         logger.warning("CoinGecko returned non-positive price for %s: %r", coin_id, price)
         return MARKETS_DOWN
 
+    _price_cache[key] = (time.monotonic(), price)
     return _fmt_price(symbol, price, currency)

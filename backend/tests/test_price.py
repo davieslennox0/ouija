@@ -20,9 +20,11 @@ BASE = "https://api.coingecko.com/api/v3"
 def reset_cache():
     pm._coin_list_cache = []
     pm._coin_list_ts = 0.0
+    pm._price_cache.clear()
     yield
     pm._coin_list_cache = []
     pm._coin_list_ts = 0.0
+    pm._price_cache.clear()
 
 
 def _make_client(router):
@@ -152,3 +154,35 @@ async def test_price_sub_dollar_not_zero():
             return_value=httpx.Response(200, json={"shiba-inu": {"usd": 0.00001234}}))
         result = await handle_price("SHIB", "USD", client=_make_client(r))
     assert "0.00001234" in result and "$0.00 " not in result
+
+
+@pytest.mark.asyncio
+async def test_price_cached_for_60s(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(pm.time, "monotonic", lambda: now[0])
+    with respx.MockRouter(assert_all_mocked=False) as r:
+        route = r.get(f"{BASE}/simple/price").mock(
+            return_value=httpx.Response(200, json={"bitcoin": {"usd": 50000}}))
+        c = _make_client(r)
+        a = await handle_price("BTC", "USD", client=c)
+        b = await handle_price("BTC", "USD", client=c)
+        assert route.call_count == 1 and a == b
+        # Different currency is a separate cache entry
+        route.mock(return_value=httpx.Response(200, json={"bitcoin": {"ngn": 7e7}}))
+        await handle_price("BTC", "NGN", client=c)
+        assert route.call_count == 2
+        # Expires after 60s
+        now[0] += 61
+        route.mock(return_value=httpx.Response(200, json={"bitcoin": {"usd": 51000}}))
+        assert await handle_price("BTC", "USD", client=c) == "BTC: $51,000.00 USD"
+        assert route.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_price_failure_not_cached():
+    with respx.MockRouter(assert_all_mocked=False) as r:
+        route = r.get(f"{BASE}/simple/price").mock(return_value=httpx.Response(429))
+        c = _make_client(r)
+        assert await handle_price("BTC", "USD", client=c) == pm.MARKETS_DOWN
+        route.mock(return_value=httpx.Response(200, json={"bitcoin": {"usd": 50000}}))
+        assert await handle_price("BTC", "USD", client=c) == "BTC: $50,000.00 USD"
