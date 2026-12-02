@@ -4,8 +4,9 @@ No angle brackets (sms_guard strips them). Reflects OUIJA trigger word.
 """
 
 _HELP_TEXT = (
-    "Start every message with OUIJA. "
-    "OUIJA your question | "
+    "Start with OUIJA. "
+    "OUIJA question | "
+    "OUIJA NEWS topic | "
     "OUIJA PRICE BTC NGN | "
     "OUIJA REMIND 6pm text | "
     "OUIJA TRANSLATE yoruba text | "

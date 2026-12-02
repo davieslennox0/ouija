@@ -15,6 +15,7 @@ _HELP    = re.compile(r"^help\s*$", re.I)
 _FORGET  = re.compile(r"^forget\s*$", re.I)
 _ASK     = re.compile(r"^ask\s+(.+)$", re.I | re.S)
 _PRICE   = re.compile(r"^price\s+(\S+)(?:\s+(NGN|USD))?\s*$", re.I)
+_NEWS    = re.compile(r"^news\s+(.+)$", re.I | re.S)
 _TRANS   = re.compile(
     r"^translate\s+(yoruba|igbo|hausa|pidgin)\s+(.+)$", re.I | re.S
 )
@@ -62,6 +63,7 @@ _PRICE_ALIASES: dict[str, str] = {
     "tether": "USDT",
     "usdc": "USDC",
     "naira": "USDT",   # "naira rate" / "dollar to naira" → USDT NGN
+    "exchange": "USDT",  # "exchange rate" → USD/NGN
 }
 
 # Natural-language detection only fires for assets we can reliably price.
@@ -103,6 +105,11 @@ _PRICE_INTENT_PATTERNS: list[tuple[re.Pattern, str, str]] = [
     (re.compile(
         r"^(?:current|latest|today(?:'s)?)\s+price\s+of\s+(\S+)(?:\s+(?:in\s+)?(ngn|usd))?\s*[?.]?$",
         re.I), "__group1__", "__group2__"),
+    # "naira rate" / "dollar rate today" / "what's the dollar exchange rate"
+    (re.compile(
+        r"^(?:what(?:'s|\s+is)\s+)?(?:the\s+)?(?:today'?s\s+)?(\S+)\s+(?:exchange\s+)?rate"
+        r"(?:\s+today)?\s*[?.]?$",
+        re.I), "__group1__", ""),
     # "what is bitcoin trading at"
     (re.compile(
         r"^what\s+is\s+(\S+)\s+trading\s+at\s*[?.]?$",
@@ -228,6 +235,10 @@ def parse_command(raw: str) -> tuple[str, dict]:
         raw_sym = m.group(1).lower()
         symbol = _PRICE_ALIASES.get(raw_sym, raw_sym.upper())
         return ("PRICE", {"symbol": symbol, "currency": currency})
+
+    m = _NEWS.match(text)
+    if m:
+        return ("NEWS", {"topic": m.group(1).strip()})
 
     m = _TRANS.match(text)
     if m:

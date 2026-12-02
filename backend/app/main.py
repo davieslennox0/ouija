@@ -30,6 +30,7 @@ from app.gateway import gateway
 from app.handlers.ask import handle_ask
 from app.handlers.forget import handle_forget
 from app.handlers.help import handle_help
+from app.handlers.news import handle_news
 from app.handlers.price import handle_price
 from app.handlers.remind import handle_remind
 from app.handlers.translate import handle_translate
@@ -314,6 +315,9 @@ async def webhook_sms(
 
         elif command == "PRICE":
             answer = await handle_price(kwargs["symbol"], kwargs["currency"])
+
+        elif command == "NEWS":
+            answer, tokens = await handle_news(kwargs["topic"], session)
 
         elif command == "REMIND":
             answer = await handle_remind(kwargs["time_str"], kwargs["text"], sender)

@@ -8,9 +8,51 @@ from typing import Optional
 from openai import AsyncOpenAI
 from sqlmodel import Session
 
+import httpx
+
+from app.fresh import (
+    FreshResult, format_context, is_price_question, lookup, needs_fresh,
+    today_line, top_source,
+)
 from app.memory import get_context, save_turn
 
 logger = logging.getLogger(__name__)
+
+OUTDATED_NOTE = "(The spirits' knowledge may be outdated.)"
+NOTHING_RECENT = "The spirits found nothing recent on that."
+_FRESH_MAX = 300  # chars incl. source — keeps a GSM-7 reply within 2 SMS
+
+FRESH_INSTRUCTIONS = (
+    " LIVE RESULTS MODE: the search results below were fetched just now and "
+    "override the rule that the spirits cannot see news. Answer ONLY from these "
+    "results; if they do not answer the question, say the spirits found nothing "
+    "recent on it. Never add facts that are not in the results. Mention dates "
+    "when relevant. Keep the whole answer under 260 characters, plain text, and "
+    "end with a short source like 'via BBC' using the source of the result you used."
+)
+
+STALE_INSTRUCTIONS = (
+    " This question is about recent or current events and no live results were "
+    "available. Answer in one or two short sentences from what you knew at "
+    "training time, and do not present it as current."
+)
+
+
+def _fit_fresh(answer: str, source: str) -> str:
+    """Ensure a 'via <source>' ending and keep the reply within 2 SMS."""
+    has_via = bool(re.search(r"\bvia\s+\S", answer[-40:], re.I))
+    suffix = "" if has_via or not source else f" via {source}"
+    budget = _FRESH_MAX - len(suffix)
+    if len(answer) > budget:
+        if has_via:
+            # keep the model's own "via X" ending; trim the body before it
+            m = re.search(r"\s*\bvia\s+[^.]*\.?\s*$", answer, re.I)
+            tail = answer[m.start():] if m else ""
+            body = answer[: m.start()] if m else answer
+            body = body[: budget - len(tail) - 3].rsplit(" ", 1)[0] + "..."
+            return body + tail
+        answer = answer[: budget - 3].rsplit(" ", 1)[0] + "..."
+    return answer + suffix
 
 # Hard guard: the LLM's training-time prices are stale and must never be sent.
 PRICE_REDIRECT = (
@@ -47,7 +89,8 @@ SYSTEM_PROMPT = (
     "and give the relevant symbol (BTC, ETH, PAXG for gold, USDT for USD/NGN). "
     "Never quote even an approximate or past price figure. "
     "The spirits cannot see news, prices, scores or events after their training. "
-    "If asked about recent or current events, say briefly and honestly that the "
+    "Unless live search results are provided below, if asked about recent or "
+    "current events, say briefly and honestly that the "
     "spirits cannot see that far, share only what you knew as of training "
     "(and say it may be outdated), and never invent recent facts."
 )
@@ -70,15 +113,25 @@ async def handle_ask(
     phone_hash: str,
     session: Session,
     llm: Optional[AsyncOpenAI] = None,
+    http: Optional[httpx.AsyncClient] = None,
 ) -> tuple[str, int]:
     """
-    Call the LLM with rolling context.
-    Returns (answer_text, tokens_used).
+    Call the LLM with rolling context (and live results when the question
+    needs current information). Returns (answer_text, tokens_used).
     """
     client = llm or get_llm_client()
     model = os.getenv("LLM_MODEL", "gpt-oss-120b")
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    system = f"{SYSTEM_PROMPT} {today_line()}"
+    fresh: Optional[FreshResult] = None
+    if await needs_fresh(question, client, model):
+        fresh = await lookup(question, session, http)
+        if fresh.useful:
+            system += FRESH_INSTRUCTIONS + "\n\nSEARCH RESULTS:\n" + format_context(fresh)
+        else:
+            system += STALE_INSTRUCTIONS
+
+    messages = [{"role": "system", "content": system}]
     messages += get_context(phone_hash, session)
     messages.append({"role": "user", "content": question})
 
@@ -97,9 +150,15 @@ async def handle_ask(
     answer = content.strip()
     tokens = response.usage.total_tokens if response.usage else 0
 
-    if _looks_like_price_claim(question, answer):
+    # News answers may legitimately mention money ("$5bn deal"), so the price
+    # guard only applies to them when the question itself is about prices.
+    if (fresh is None or is_price_question(question)) and _looks_like_price_claim(question, answer):
         logger.info("ASK answer stated a price figure — replaced with PRICE redirect")
         answer = PRICE_REDIRECT
+    elif fresh is not None and fresh.useful:
+        answer = _fit_fresh(answer, top_source(fresh))
+    elif fresh is not None and OUTDATED_NOTE.lower() not in answer.lower():
+        answer = f"{answer} {OUTDATED_NOTE}"
 
     save_turn(phone_hash, "user", question, session)
     save_turn(phone_hash, "assistant", answer, session)

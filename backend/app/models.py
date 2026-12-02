@@ -33,6 +33,12 @@ class SeenMessage(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
 
 
+class TavilyUsage(SQLModel, table=True):
+    """Tavily calls per Africa/Lagos calendar day (cost cap)."""
+    day: str = Field(primary_key=True)           # YYYY-MM-DD in Africa/Lagos
+    count: int = 0
+
+
 class Memory(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     phone_hash: str = Field(index=True)
