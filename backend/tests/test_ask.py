@@ -77,3 +77,26 @@ async def test_ask_includes_prior_context(session):
     messages = llm.chat.completions.create.call_args.kwargs["messages"]
     # system + 2 prior turns + current question = 4
     assert len(messages) == 4
+
+
+@pytest.mark.asyncio
+async def test_ask_raises_on_none_content(session):
+    """LLM returns None content (e.g. finish_reason != stop) — must raise, not crash with AttributeError."""
+    llm = _mock_llm(answer=None)
+    with pytest.raises(ValueError, match="no text content"):
+        await handle_ask("What is void?", "hash5", session, llm=llm)
+
+
+def test_price_guard_catches_stale_price():
+    from app.handlers.ask import _looks_like_price_claim
+    assert _looks_like_price_claim("what is bitcoin worth", "Bitcoin is around $28,500.")
+    assert _looks_like_price_claim("tell me about crypto", "BTC trades near 28,500 USD")
+    assert not _looks_like_price_claim("who was the first president", "George Washington.")
+    assert not _looks_like_price_claim("what year is it", "The spirits see 2024.")
+
+
+def test_system_prompt_covers_live_knowledge():
+    from app.handlers.ask import SYSTEM_PROMPT
+    p = SYSTEM_PROMPT.lower()
+    assert "never state a live or current price" in p
+    assert "cannot see news" in p

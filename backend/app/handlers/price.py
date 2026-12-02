@@ -14,8 +14,35 @@ _coin_list_cache: list[dict] = []
 _coin_list_ts: float = 0.0
 _CACHE_TTL = 600  # 10 minutes
 
+MARKETS_DOWN = "The spirits cannot read the markets right now."
+
 _client: Optional[httpx.AsyncClient] = None
 _lock = asyncio.Lock()
+
+# ---------------------------------------------------------------------------
+# Symbol → CoinGecko ID overrides
+# Bypasses the coin-list symbol search for symbols where the shortest-id
+# heuristic would pick the wrong coin.
+# ---------------------------------------------------------------------------
+_ID_OVERRIDES: dict[str, str] = {
+    "PAXG": "pax-gold",   # gold proxy
+    "USDT": "tether",     # USD/NGN rate proxy
+    "BTC":  "bitcoin",
+    "ETH":  "ethereum",
+    "BNB":  "binancecoin",
+    "XRP":  "ripple",
+    "SOL":  "solana",
+    "ADA":  "cardano",
+    "DOGE": "dogecoin",
+    "DOT":  "polkadot",
+    "LTC":  "litecoin",
+    "LINK": "chainlink",
+    "AVAX": "avalanche-2",
+    "TRX":  "tron",
+    "SHIB": "shiba-inu",
+    "USDC": "usd-coin",
+    "GOLD": "pax-gold",   # direct "PRICE GOLD"
+}
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -39,7 +66,10 @@ async def _get_coin_list(client: Optional[httpx.AsyncClient] = None) -> list[dic
 
 
 async def _resolve_id(symbol: str, client: Optional[httpx.AsyncClient] = None) -> Optional[str]:
-    """Try symbol as coin-id first, then search the coin list."""
+    """Return CoinGecko coin ID for symbol, checking overrides before the coin list."""
+    override = _ID_OVERRIDES.get(symbol.upper())
+    if override:
+        return override
     coins = await _get_coin_list(client)
     sym_lower = symbol.lower()
     matches = [c for c in coins if c.get("symbol", "").lower() == sym_lower]
@@ -49,10 +79,23 @@ async def _resolve_id(symbol: str, client: Optional[httpx.AsyncClient] = None) -
     return matches[0]["id"]
 
 
-def _fmt_price(value: float, currency: str) -> str:
+def _fmt_price(symbol: str, value: float, currency: str) -> str:
+    """Format a price string, with special labels for gold and USD/NGN proxies."""
+    sym = symbol.upper()
+    if currency != "NGN" and value < 1:
+        # Sub-dollar coins (SHIB, DOGE…) must never collapse to "$0.00"
+        return f"{sym}: ${value:,.8f}".rstrip("0").rstrip(".") + " USD"
+    if sym == "PAXG":
+        # Display as gold price, not as "PAXG"
+        if currency == "NGN":
+            return f"Gold: {value:,.0f} NGN/oz"
+        return f"Gold: ${value:,.2f} USD/oz"
+    if sym == "USDT" and currency == "NGN":
+        # USDT is used as the USD/NGN proxy; show as exchange rate
+        return f"USD/NGN: {value:,.2f}"
     if currency == "NGN":
-        return f"{value:,.0f} NGN"
-    return f"${value:,.2f} USD"
+        return f"{sym}: {value:,.0f} NGN"
+    return f"{sym}: ${value:,.2f} USD"
 
 
 async def handle_price(
@@ -60,24 +103,33 @@ async def handle_price(
     currency: str,
     client: Optional[httpx.AsyncClient] = None,
 ) -> str:
-    """Return a formatted price string or an error message."""
+    """Return a formatted price string or MARKETS_DOWN. Never returns a 0 price."""
     http = client or _get_client()
 
-    coin_id = await _resolve_id(symbol, http)
+    try:
+        coin_id = await _resolve_id(symbol, http)
+    except Exception as exc:
+        logger.warning("PRICE resolve failed for %s: %s", symbol, exc)
+        return MARKETS_DOWN
     if coin_id is None:
         return f"Unknown coin: {symbol}. Check the symbol and try again."
 
     cur_lower = currency.lower()
-    resp = await http.get(
-        f"{_COINGECKO_BASE}/simple/price",
-        params={"ids": coin_id, "vs_currencies": cur_lower},
-    )
-    if not resp.is_success:
-        return "Price service unavailable. Try again later."
+    try:
+        resp = await http.get(
+            f"{_COINGECKO_BASE}/simple/price",
+            params={"ids": coin_id, "vs_currencies": cur_lower},
+        )
+        if not resp.is_success:
+            logger.warning("CoinGecko %s for %s/%s", resp.status_code, coin_id, cur_lower)
+            return MARKETS_DOWN
+        price = float(resp.json()[coin_id][cur_lower])
+    except Exception as exc:
+        logger.warning("PRICE fetch/parse failed for %s/%s: %s", coin_id, cur_lower, exc)
+        return MARKETS_DOWN
 
-    data = resp.json()
-    if coin_id not in data or cur_lower not in data[coin_id]:
-        return f"No {currency} price found for {symbol}."
+    if not price or price <= 0 or price != price:  # 0, negative, NaN
+        logger.warning("CoinGecko returned non-positive price for %s: %r", coin_id, price)
+        return MARKETS_DOWN
 
-    price = data[coin_id][cur_lower]
-    return f"{symbol.upper()}: {_fmt_price(price, currency)}"
+    return _fmt_price(symbol, price, currency)

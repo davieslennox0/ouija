@@ -77,6 +77,12 @@ def save_pages(ph: str, segments: list[str], session: Session) -> None:
     session.commit()
 
 
+def clear_pages(ph: str, session: Session) -> None:
+    """Drop any pending MORE buffer so stale text can't leak into later replies."""
+    session.exec(delete(Paging).where(Paging.phone_hash == ph))
+    session.commit()
+
+
 def next_page(ph: str, session: Session) -> str | None:
     """Return the next page of a previous paged response, or None if exhausted."""
     row = session.exec(select(Paging).where(Paging.phone_hash == ph)).first()

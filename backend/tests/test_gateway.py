@@ -100,6 +100,7 @@ async def test_send_raises_on_non_2xx(gw, router):
 
 @pytest.mark.asyncio
 async def test_register_webhook_correct_payload(gw, router):
+    router.get(f"{BASE}/webhooks").mock(return_value=httpx.Response(200, json=[]))
     route = router.post(f"{BASE}/webhooks").mock(
         return_value=httpx.Response(200, json={"id": "wh1"})
     )
@@ -112,8 +113,42 @@ async def test_register_webhook_correct_payload(gw, router):
 
 @pytest.mark.asyncio
 async def test_register_webhook_does_not_raise_on_failure(gw, router):
+    router.get(f"{BASE}/webhooks").mock(return_value=httpx.Response(200, json=[]))
     router.post(f"{BASE}/webhooks").mock(
         return_value=httpx.Response(400, text="Bad Request")
     )
     # Should log a warning but not raise
     await gw.register_webhook("https://ouija.fadeapp.xyz/webhook/sms")
+
+
+URL = "https://ouija.fadeapp.xyz/webhook/sms"
+
+
+@pytest.mark.asyncio
+async def test_register_webhook_skips_when_present(gw, router):
+    router.get(f"{BASE}/webhooks").mock(return_value=httpx.Response(200, json=[
+        {"id": "a", "url": URL, "event": "sms:received"},
+        {"id": "b", "url": URL, "event": "app:started"},
+    ]))
+    await gw.register_webhook(URL)
+    # no POST route mocked: any POST would raise (assert_all_mocked)
+
+
+@pytest.mark.asyncio
+async def test_register_webhook_deletes_duplicates(gw, router):
+    router.get(f"{BASE}/webhooks").mock(return_value=httpx.Response(200, json=[
+        {"id": "a", "url": URL, "event": "sms:received"},
+        {"id": "b", "url": URL, "event": "sms:received"},
+        {"id": "c", "url": URL, "event": "sms:received"},
+    ]))
+    db = router.delete(f"{BASE}/webhooks/b").mock(return_value=httpx.Response(204))
+    dc = router.delete(f"{BASE}/webhooks/c").mock(return_value=httpx.Response(204))
+    await gw.register_webhook(URL)
+    assert db.called and dc.called
+
+
+@pytest.mark.asyncio
+async def test_register_webhook_list_failure_does_not_post(gw, router):
+    router.get(f"{BASE}/webhooks").mock(return_value=httpx.Response(500))
+    await gw.register_webhook(URL)
+    # no POST route mocked: any POST would raise (assert_all_mocked)

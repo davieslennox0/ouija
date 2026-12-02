@@ -7,7 +7,7 @@ Unit tests verify specific boundary cases.
 
 import re
 import pytest
-from hypothesis import given, settings, assume
+from hypothesis import given, settings, assume, HealthCheck
 from hypothesis import strategies as st
 
 from app.sms_guard import (
@@ -102,7 +102,7 @@ def test_no_markdown_or_emoji_in_output(s):
 # ---------------------------------------------------------------------------
 
 @given(st.text(min_size=400, max_size=2000))
-@settings(max_examples=300)
+@settings(max_examples=300, suppress_health_check=[HealthCheck.too_slow])
 def test_paging_reconstructs_full_content(s):
     """
     When encode truncates with 'Reply MORE', the character content of
@@ -288,3 +288,55 @@ def test_reply_more_fits_in_segment():
     limit = _GSM7_CONCAT if is_gsm7(result[1]) else _UCS2_CONCAT
     assert len(result[1]) <= limit
     assert result[1].endswith(_MORE_SUFFIX)
+
+
+# ---------------------------------------------------------------------------
+# Unit tests: encode_with_overflow
+# ---------------------------------------------------------------------------
+
+from app.sms_guard import encode_with_overflow
+
+
+def test_overflow_is_none_when_text_fits_one_segment():
+    _, overflow = encode_with_overflow("Short answer.")
+    assert overflow is None
+
+
+def test_overflow_is_none_when_text_fits_two_segments():
+    # exactly 306 GSM-7 chars: fills two concat segments with nothing left over
+    _, overflow = encode_with_overflow("A" * 306)
+    assert overflow is None
+
+
+def test_overflow_present_when_paging_triggered():
+    # 400 chars forces paging
+    segs, overflow = encode_with_overflow("word " * 80)
+    assert segs[-1].endswith(_MORE_SUFFIX)
+    assert overflow is not None
+    assert len(overflow) > 0
+
+
+def test_overflow_does_not_contain_reply_more():
+    # The stored remainder must be raw text, not the suffixed segment
+    segs, overflow = encode_with_overflow("word " * 80)
+    assert overflow is not None
+    assert _MORE_SUFFIX not in overflow
+
+
+def test_overflow_is_strict_suffix_of_cleaned_text():
+    """overflow must be exactly the undelivered tail (what comes after seg2)."""
+    from app.sms_guard import strip_non_sms
+    text = "word " * 80
+    segs, overflow = encode_with_overflow(text)
+    assert overflow is not None
+    cleaned = strip_non_sms(text)
+    seg2_body = segs[1][: -len(" " + _MORE_SUFFIX)]
+    # seg1 + seg2 body + overflow reconstruct cleaned with NO overlap
+    assert cleaned == segs[0] + " " + seg2_body + " " + overflow
+    assert not overflow.startswith(seg2_body)
+
+
+def test_encode_backward_compat_with_overflow():
+    """encode() must return the same segments as encode_with_overflow()."""
+    text = "word " * 80
+    assert encode(text) == encode_with_overflow(text)[0]

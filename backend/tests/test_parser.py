@@ -119,3 +119,29 @@ def test_remind_no_text_falls_to_ask():
     # Only a time, no reminder text → can't parse → falls to ASK
     cmd, _ = parse_command("REMIND 6pm")
     assert cmd == "ASK"
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("text,symbol,currency", [
+    ("price of bitcoin", "BTC", "USD"),
+    ("how much is btc", "BTC", "USD"),
+    ("how much is btc?", "BTC", "USD"),
+    ("gold price", "PAXG", "USD"),
+    ("dollar to naira", "USDT", "NGN"),
+    ("price of eth in ngn", "ETH", "NGN"),
+    ("PRICE GOLD", "PAXG", "USD"),
+    ("PRICE bitcoin", "BTC", "USD"),
+])
+def test_natural_language_price_intent(text, symbol, currency):
+    assert parse_command(text) == ("PRICE", {"symbol": symbol, "currency": currency})
+
+
+@_pytest.mark.parametrize("text", [
+    "how much is rent?",
+    "how much is love",
+    "what is the meaning of life",
+])
+def test_non_asset_questions_stay_ask(text):
+    assert parse_command(text)[0] == "ASK"

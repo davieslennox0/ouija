@@ -57,7 +57,36 @@ class SMSGateway:
             )
 
     async def register_webhook(self, url: str = WEBHOOK_URL) -> None:
-        """Register (or re-register) the inbound webhook. Idempotent."""
+        """Ensure exactly ONE sms:received webhook points at *url*.
+
+        SMS Gate's POST /webhooks creates a new entry on every call (no id
+        given), so blindly POSTing on each startup accumulated duplicates and
+        every inbound SMS was delivered N times. List first; delete extras;
+        only create when none exists.
+        """
+        try:
+            lr = await self._client.get(f"{self.base_url}/webhooks")
+            if lr.is_success:
+                ours = [
+                    w for w in lr.json()
+                    if w.get("url") == url and w.get("event") == WEBHOOK_EVENT
+                ]
+                if ours:
+                    for extra in ours[1:]:
+                        dr = await self._client.delete(
+                            f"{self.base_url}/webhooks/{extra['id']}"
+                        )
+                        logger.info("Deleted duplicate webhook %s (%s)",
+                                    extra["id"], dr.status_code)
+                    logger.info("Webhook already registered: %s", url)
+                    return
+            else:
+                logger.warning("Webhook list returned %s; not registering",
+                               lr.status_code)
+                return
+        except Exception as exc:
+            logger.warning("Webhook list failed (%s); not registering to avoid duplicates", exc)
+            return
         payload = {"url": url, "event": WEBHOOK_EVENT}
         resp = await self._client.post(f"{self.base_url}/webhooks", json=payload)
         if not resp.is_success:

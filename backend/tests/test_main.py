@@ -181,3 +181,168 @@ async def test_trigger_word_case_insensitive(client):
         resp = await client.post("/webhook/sms", content=body, headers=headers)
         assert resp.status_code == 200, f"Failed for variant: {variant!r}"
         _mock_gw.send.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_consecutive_questions_never_mix_text(client):
+    """Two consecutive questions from the same sender send separate replies with no cross-contamination."""
+    from unittest.mock import patch
+
+    sender = "+2340000000099"
+
+    with patch("app.main.handle_ask") as mock_ask:
+        # First question
+        mock_ask.return_value = ("answer to question one", 5)
+        body = _sms_payload("OUIJA ask question one", message_id="consec001", sender=sender)
+        headers = _sign(body)
+        headers["Content-Type"] = "application/json"
+        _mock_gw.send.reset_mock()
+        await client.post("/webhook/sms", content=body, headers=headers)
+        sent1 = _mock_gw.send.call_args[0][1]
+
+        # Second question
+        mock_ask.return_value = ("answer to question two", 5)
+        body = _sms_payload("OUIJA ask question two", message_id="consec002", sender=sender)
+        headers = _sign(body)
+        headers["Content-Type"] = "application/json"
+        _mock_gw.send.reset_mock()
+        await client.post("/webhook/sms", content=body, headers=headers)
+        sent2 = _mock_gw.send.call_args[0][1]
+
+    # Each reply must contain only its own answer text
+    assert "question one" in sent1
+    assert "question two" not in sent1
+    assert "question two" in sent2
+    assert "question one" not in sent2
+
+
+@pytest.mark.asyncio
+async def test_more_buffer_isolated_per_question(client):
+    """MORE must only serve overflow from the most recent paged answer, not a prior one."""
+    from unittest.mock import patch
+    from app.sms_guard import _MORE_SUFFIX
+
+    # Build a long answer that will page (>306 GSM-7 chars)
+    long_answer_1 = "first " * 60   # ~360 chars, will page
+    long_answer_2 = "second " * 60  # different content
+
+    sender = "+2340000000001"
+
+    with patch("app.main.handle_ask") as mock_ask:
+        # First question → long_answer_1
+        mock_ask.return_value = (long_answer_1, 10)
+        body = _sms_payload("OUIJA ask question one", message_id="more001", sender=sender)
+        headers = _sign(body)
+        headers["Content-Type"] = "application/json"
+        _mock_gw.send.reset_mock()
+        await client.post("/webhook/sms", content=body, headers=headers)
+        sent1 = _mock_gw.send.call_args[0][1]
+        assert _MORE_SUFFIX in sent1
+
+        # Second question → long_answer_2
+        mock_ask.return_value = (long_answer_2, 10)
+        body = _sms_payload("OUIJA ask question two", message_id="more002", sender=sender)
+        headers = _sign(body)
+        headers["Content-Type"] = "application/json"
+        _mock_gw.send.reset_mock()
+        await client.post("/webhook/sms", content=body, headers=headers)
+        sent2 = _mock_gw.send.call_args[0][1]
+        assert _MORE_SUFFIX in sent2
+
+        # NOW send MORE — must deliver overflow from question two, not question one
+        body = _sms_payload("OUIJA MORE", message_id="more003", sender=sender)
+        headers = _sign(body)
+        headers["Content-Type"] = "application/json"
+        _mock_gw.send.reset_mock()
+        await client.post("/webhook/sms", content=body, headers=headers)
+        sent_more = _mock_gw.send.call_args[0][1]
+
+        assert "first" not in sent_more, f"MORE leaked text from question 1: {sent_more!r}"
+        assert "second" in sent_more, f"MORE should contain question 2 overflow: {sent_more!r}"
+
+
+async def _post(client, text, mid, sender="+2340000000777"):
+    body = _sms_payload(text, message_id=mid, sender=sender)
+    headers = _sign(body)
+    headers["Content-Type"] = "application/json"
+    return await client.post("/webhook/sms", content=body, headers=headers)
+
+
+@pytest.mark.asyncio
+async def test_more_never_resends_already_delivered_text(client):
+    """Live bug: text from seg2 of the previous reply re-appeared after MORE."""
+    from unittest.mock import patch
+    words = [f"w{i}" for i in range(200)]
+    long_answer = " ".join(words)
+    with patch("app.main.handle_ask") as mock_ask:
+        mock_ask.return_value = (long_answer, 1)
+        _mock_gw.send.reset_mock()
+        await _post(client, "OUIJA ask long", "nodup001")
+        first = _mock_gw.send.call_args[0][1]
+        await _post(client, "OUIJA MORE", "nodup002")
+        more = _mock_gw.send.call_args[0][1]
+    sent_first = set(first.replace("Reply MORE", "").split())
+    sent_more = set(more.replace("Reply MORE", "").split())
+    assert not (sent_first & sent_more), f"overlap: {sorted(sent_first & sent_more)[:5]}"
+    # And the next word after the first reply is where MORE starts
+    last_first = first.replace("Reply MORE", "").split()[-1]
+    assert more.split()[0] == words[words.index(last_first) + 1]
+
+
+@pytest.mark.asyncio
+async def test_short_answer_clears_stale_more_buffer(client):
+    from unittest.mock import patch
+    with patch("app.main.handle_ask") as mock_ask:
+        mock_ask.return_value = ("old " * 120, 1)
+        await _post(client, "OUIJA ask long", "stale001", sender="+2340000000778")
+        mock_ask.return_value = ("short answer", 1)
+        await _post(client, "OUIJA ask short", "stale002", sender="+2340000000778")
+        _mock_gw.send.reset_mock()
+        await _post(client, "OUIJA MORE", "stale003", sender="+2340000000778")
+    sent = _mock_gw.send.call_args[0][1]
+    assert "old" not in sent
+
+
+@pytest.mark.asyncio
+async def test_two_segment_reply_is_one_send_call(client):
+    from unittest.mock import patch
+    with patch("app.main.handle_ask") as mock_ask:
+        mock_ask.return_value = ("word " * 120, 1)
+        _mock_gw.send.reset_mock()
+        await _post(client, "OUIJA ask long", "single001")
+    assert _mock_gw.send.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_seen_set_blocks_replay_before_event_persisted(client):
+    """Concurrent duplicate: messageId already claimed in seen-set → no reply."""
+    from sqlmodel import Session
+    from app.db import get_engine
+    from app.models import SeenMessage
+    with Session(get_engine()) as s:
+        s.add(SeenMessage(message_id="claimed001"))
+        s.commit()
+    _mock_gw.send.reset_mock()
+    resp = await _post(client, "OUIJA HELP", "claimed001")
+    assert resp.status_code == 200
+    _mock_gw.send.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_messageid_recorded_in_seen_set(client):
+    from sqlmodel import Session
+    from app.db import get_engine
+    from app.models import SeenMessage
+    await _post(client, "OUIJA HELP", "record001")
+    with Session(get_engine()) as s:
+        assert s.get(SeenMessage, "record001") is not None
+
+
+@pytest.mark.asyncio
+async def test_no_trigger_not_recorded_in_seen_set(client):
+    from sqlmodel import Session
+    from app.db import get_engine
+    from app.models import SeenMessage
+    await _post(client, "hello there", "private001")
+    with Session(get_engine()) as s:
+        assert s.get(SeenMessage, "private001") is None

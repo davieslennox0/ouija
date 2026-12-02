@@ -34,11 +34,12 @@ from app.handlers.price import handle_price
 from app.handlers.remind import handle_remind
 from app.handlers.translate import handle_translate
 from app.memory import phone_hash as make_hash
-from app.models import Event
+from app.models import Event, SeenMessage
+from sqlalchemy.exc import IntegrityError
 from app.parser import parse_command
 from app.rate_limit import check_and_increment, cleanup_old_entries
 from app.scheduler import get_scheduler
-from app.sms_guard import encode
+from app.sms_guard import encode, encode_with_overflow
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +168,12 @@ async def _safe_register_webhook():
 def _cleanup_job():
     with Session(get_engine()) as s:
         cleanup_old_entries(s)
+        # Prune idempotency seen-set (gateway retries happen within minutes)
+        from datetime import timedelta
+        from sqlmodel import delete as _delete
+        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        s.exec(_delete(SeenMessage).where(SeenMessage.created_at < cutoff))
+        s.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +271,17 @@ async def webhook_sms(
     if existing:
         logger.info("duplicate messageId=%s — skipping", message_id)
         return Response(status_code=200)
+    # Persisted seen-set: claim the messageId atomically BEFORE processing so
+    # duplicate/concurrent deliveries (multiple webhooks, gateway retries)
+    # can never produce a second reply.
+    if message_id:
+        try:
+            session.add(SeenMessage(message_id=message_id))
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            logger.info("duplicate messageId=%s (seen-set) — skipping", message_id)
+            return Response(status_code=200)
 
     ph = make_hash(sender)
 
@@ -314,35 +332,46 @@ async def webhook_sms(
         answer = "The spirits are troubled. Try again."
 
     # --- Encode & send ---
-    segments = encode(answer)
+    # encode_with_overflow() trims/pages the text and returns the segment list
+    # plus the full unsent remainder (None when everything fits).
+    # We join the segments into one payload and send a single API call; the
+    # phone's modem reassembles multipart SMS in order automatically.
+    # The overflow (not the full answer) is what MORE needs to deliver next.
+    segments, overflow = encode_with_overflow(answer)
 
-    from app.memory import save_pages as _save_pages
-    if len(segments) == 2 and segments[1].endswith("Reply MORE"):
-        _save_pages(ph, [answer], session)
+    from app.memory import save_pages as _save_pages, clear_pages as _clear_pages
+    if overflow is not None:
+        _save_pages(ph, [overflow], session)
+    elif command != "MORE":
+        # New complete answer — drop any old MORE buffer so it can't leak later.
+        _clear_pages(ph, session)
 
-    for seg in segments:
-        try:
-            await gateway.send(sender, seg)
-            segments_sent += 1
-        except Exception as exc:
-            logger.error("Send failed: %s", exc)
-            break
+    outbound = " ".join(segments)
 
+    # Persist event before sending so a crash-after-send can't cause a resend
+    # on webhook replay (idempotency check fires first on the committed row).
     latency_ms = int((time.monotonic() - t_start) * 1000)
 
-    # --- Persist event ---
     ev = Event(
         message_id=message_id,
         phone_hash=ph,
-        raw_command=raw_text[:200],        # original including trigger word
+        raw_command=raw_text[:200],
         command_type=command,
         response_preview=answer[:100],
         latency_ms=latency_ms,
         tokens_used=tokens,
-        segments_sent=segments_sent,
+        segments_sent=len(segments),
     )
     session.add(ev)
     session.commit()
+
+    try:
+        await gateway.send(sender, outbound)
+        segments_sent = len(segments)
+    except Exception as exc:
+        logger.error("Send failed: %s", exc)
+
+    latency_ms = int((time.monotonic() - t_start) * 1000)
 
     # --- SSE broadcast ---
     await broadcast(

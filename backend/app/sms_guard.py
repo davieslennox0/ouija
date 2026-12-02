@@ -9,6 +9,11 @@ encode(text: str) -> list[str]
     Strips non-SMS content, detects encoding, splits into at most 2 segments
     on word boundaries. Appends "Reply MORE" to the final segment when the
     full text does not fit in 2 segments.
+
+encode_with_overflow(text: str) -> tuple[list[str], str | None]
+    Same as encode(), but also returns the full unsent remainder when paging
+    is triggered, or None when everything fits.  Use the remainder as the
+    value to store for a subsequent MORE request.
 """
 
 import re
@@ -86,7 +91,6 @@ def strip_non_sms(text: str) -> str:
     # Collapse all runs of whitespace (space, tab, CR, LF) into single space
     text = re.sub(r'[ \t\r\n]+', ' ', text)
     return text.strip()
-    return text.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -136,9 +140,22 @@ def encode(text: str) -> list[str]:
 
     Returns a list of 1 or 2 non-empty strings.
     """
+    segments, _ = encode_with_overflow(text)
+    return segments
+
+
+def encode_with_overflow(text: str) -> tuple[list[str], str | None]:
+    """
+    Same as encode(), but also returns the full unsent remainder when paging
+    is triggered, or None when the whole text fits in the returned segments.
+
+    The remainder is the cleaned text that starts after segment 2 (i.e. only
+    text that was not delivered); it has not been truncated or suffixed.  Pass it to save_pages() so that a later MORE
+    request re-encodes and delivers it in full.
+    """
     cleaned = strip_non_sms(text)
     if not cleaned:
-        return [""]
+        return [""], None
 
     gsm = is_gsm7(cleaned)
     single_limit = _GSM7_SINGLE if gsm else _UCS2_SINGLE
@@ -146,24 +163,25 @@ def encode(text: str) -> list[str]:
 
     # Fits in a single segment?
     if len(cleaned) <= single_limit:
-        return [cleaned]
+        return [cleaned], None
 
     # Need at least 2 segments — use concat limits.
     seg1_text, remainder = _split_words(cleaned, concat_limit)
 
     if not remainder:
-        # Edge case: somehow it fits after split (shouldn't happen but guard it)
-        return [seg1_text]
+        return [seg1_text], None
 
     # Can the remainder fit in segment 2 without paging?
     if len(remainder) <= concat_limit:
-        return [seg1_text, remainder]
+        return [seg1_text, remainder], None
 
-    # Remainder overflows segment 2: truncate and append "Reply MORE".
-    # "Reply MORE" (+ separating space) takes up len(_MORE_SUFFIX) + 1 chars.
+    # Remainder overflows segment 2: truncate seg2 and append "Reply MORE".
+    # Store only the undelivered tail so MORE can deliver it.
     suffix = " " + _MORE_SUFFIX
     available = concat_limit - len(suffix)
-    seg2_text, _ = _split_words(remainder, available)
+    seg2_text, rest = _split_words(remainder, available)
     seg2 = (seg2_text + suffix).strip()
 
-    return [seg1_text, seg2]
+    # Only text NOT yet delivered goes to MORE — otherwise seg2's text would
+    # be re-sent at the start of the next reply.
+    return [seg1_text, seg2], (rest or None)
